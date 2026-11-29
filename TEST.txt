@@ -4,10 +4,11 @@ TEST QUERIES
 We evaluated the engine with the 26 queries below, looking at the top 5
 results (effectiveness) and the response time (efficiency). "Before" is the
 Milestone 2 engine: strict Boolean AND, plain lnc.ltc cosine, important text
-ignored. The fixes are listed at the end and referenced as [F1]-[F7].
+ignored. "Now" is the final engine, including the extra-credit duplicate
+removal and PageRank. The fixes are listed at the end as [F1]-[F9].
 
-All queries now answer in under 100 ms (the slowest was 210 ms before), and the
-search process uses about 65 MB of RAM (307 MB before).
+All queries now answer in under 50 ms (the slowest was 210 ms before), and the
+search process uses about 50-60 MB of RAM (307 MB before).
 
 
 Queries that started out POOR
@@ -15,8 +16,8 @@ Queries that started out POOR
  1. machine learning
     Before: image-detail pages (cbcl ...detail.php?media=*.jpg) and dataset
     directory listings: very short pages win under plain cosine.
-    Fix: [F3] pivoted length normalization. Now: CML (Center for Machine
-    Learning) event and course pages.
+    Fix: [F3] pivoted length normalization, [F9] PageRank. Now: a machine
+    learning class list and CML (Center for Machine Learning) pages.
 
  2. master of software engineering
     Before: personal pages that mention the words; mswe.ics.uci.edu was #4.
@@ -25,24 +26,28 @@ Queries that started out POOR
 
  3. cristina lopes
     Before: her profile was #3 behind a lab page and a news post.
-    Fix: [F2], [F3]. Now: both of her faculty profile pages are in the top 4.
+    Fix: [F2], [F3], [F9]. Now: her Informatics faculty profile is #1, and
+    her lab (mondego) and ICS profile are also in the top 5.
 
  4. informatics
     Before: #1 was xmlrpc.php?rsd, a tiny machine-readable XML stub.
-    Fix: [F3]. Now: the Informatics department faculty listing.
+    Fix: [F3]. Now: Informatics department pages (teaching, student
+    profiles, people).
 
  5. research
     Before: one-line presentation slide frames (sld022.htm).
-    Fix: [F3]. Now: research pages of ICS groups.
+    Fix: [F3], [F9]. Now: research pages of ICS groups and the CS faculty
+    research listing.
 
  6. computer science department
     Before: an iCal feed and personal contact pages.
-    Fix: [F2], [F3]. Now: the Computer Science department faculty listing.
+    Fix: [F2], [F3]. Now: the Computer Science department faculty listing #1
+    and the ICS departments page.
 
  7. student clubs
     Before: five copies of a site-search results page (hombao ?s=...).
-    Fix: [F2], [F3]. Now: the ICS student organizations page and the Student
-    Council clubs page.
+    Fix: [F2], [F3]. Now: Student Council clubs, ICS student
+    organizations, a club mailing list.
 
  8. data science
     Before: a source-code directory listing.
@@ -50,12 +55,13 @@ Queries that started out POOR
 
  9. graduate admissions
     Before: a symposium sponsors page was #1.
-    Fix: [F2], [F3]. Now: MCS admission requirements and the Informatics
-    graduate application process.
+    Fix: [F2], [F3]. Now: graduate application process pages (Informatics,
+    ICS, MCS handbook).
 
 10. donald bren hall
     Before: personal contact pages whose address line says "Donald Bren Hall".
-    Fix: [F2], [F3]. Now: the "About Bren Hall" pages and the open-house video.
+    Fix: [F2], [F3], [F9]. Now: the "About Bren Hall" page is #1, then the
+    open-house and dedication pages.
 
 11. alex thornton
     Before: a project guide was #1; his faculty profile was not in the top 5.
@@ -63,8 +69,7 @@ Queries that started out POOR
 
 12. statistics
     Before: a presentation slide.
-    Fix: [F2], [F3]. Now: the Statistics department faculty list and
-    stat.uci.edu.
+    Fix: [F2], [F3], [F9]. Now: stat.uci.edu and its program pages.
 
 13. programming languages
     Before: a slide and a Java game page.
@@ -72,35 +77,36 @@ Queries that started out POOR
 
 14. ACM
     Before: short slides and personal service pages.
-    Fix: [F3]. Now: service/activities pages plus ACM news posts. Small gain.
+    Fix: [F3]. Now: professional-service and publication pages that list ACM
+    roles, plus ACM news posts. Small gain.
 
 15. machne learning  (typo)
     Before: 0 results: strict AND fails because "machne" is not indexed.
-    Fix: [F4] fall back to partial matches. Now: pages about learning.
+    Fix: [F4] fall back to partial matches. Now: learning-related pages.
     Still imperfect: there is no spelling correction.
 
 16. the of and to in a for  (efficiency)
     Before: 210 ms. Every term is in ~50% of pages, so seven huge posting
-    lists were read and scored. With the new posting format it got worse
-    (249 ms).
+    lists were read and scored.
     Fix: [F5] only the 3 rarest common terms are used, and [F6] a faster
-    scoring loop. Now: ~90 ms.
+    scoring loop. Now: ~47 ms.
 
 17. uci ics
     Before: xmlrpc.php?rsd stubs from many sites.
     Fix: [F3] removed the stubs, but both words appear on almost every page,
-    so the query has little signal. Still POOR: it needs link analysis or
-    URL matching (PageRank is our work in progress).
+    so the query has little signal. Still POOR, even with PageRank, because
+    the ICS home page is not among the highest-PageRank pages in this crawl.
 
 18. where is the ics student affairs office
     Before: course pages.
-    Fix: [F5] the common words are skipped. Still weak: we do not use word
-    positions, so "student affairs office" is not matched as a phrase.
+    Fix: [F5] the common words are skipped. Now: undergraduate program pages.
+    Still weak: we do not use word positions, so "student affairs office" is
+    not matched as a phrase.
 
 19. how to apply to the phd program
     Before: personal pages.
-    Fix: [F5]. Now: some graduate FAQ pages appear in the top 5. Still
-    mediocre, for the same reason as #18.
+    Fix: [F5]. Now: graduate program and FAQ pages appear. Still mediocre,
+    for the same reason as #18.
 
 20. networking
     Before and after: lecture slides and javadoc pages. Still mediocre; there is
@@ -109,15 +115,15 @@ Queries that started out POOR
 
 Queries that started out GOOD (checked that they stayed good)
 -------------------------------------------------------------
-21. sourcerer                       - project home page #1 and #2.
+21. sourcerer                       - project home page #1.
 22. ramesh jain                     - his ngs.ics.uci.edu pages.
-23. wics women in computer science  - WICS pages (also went from 49 ms to 11 ms).
-24. hackathon                       - hackathon pages and posts.
+23. wics women in computer science  - WICS pages (also went from 49 ms to 10 ms).
+24. hackathon                       - hack.ics.uci.edu's hackathons page is now #1.
 25. genealogy                       - the ~dan/genealogy pages.
 26. security privacy                - SPROUT privacy project pages.
     Also good before and after: artificial intelligence (CML AAAI pages, AI
     course pages), software engineering courses, ics 121, to be or not to be
-    (fast: 60 ms -> 19 ms).
+    (fast: 60 ms -> 24 ms).
 
     Trade-off we found: "david eppstein" was good before (his publication
     pages). It now ranks his .git log files first, because they repeat his
@@ -157,10 +163,46 @@ FIXES
 [F7] Memory (developer requirement: memory use below the index size).
      - Search: lexicon.json held all 1M terms in a dict (307 MB peak for a
        152 MB index). Now a two-level lexicon is used: only every 128th term
-       is in memory and the rest is read from lexicon.txt on disk (65 MB peak).
+       is in memory and the rest is read from lexicon.txt on disk.
      - Indexer: merging loaded every partial into one dict, and one 89 MB data
-       dump took 2 GB to parse. Now the merge streams (heapq.merge), files
-       over 5 MB are skipped (10 data dumps), pages are cut at 1M characters,
-       partials are flushed every 250,000 postings, and nltk (90 MB just to
-       import) was replaced by snowballstemmer's Porter stemmer.
-       Peak: 125 MB for a 162 MB index.
+       dump took 2 GB to parse. Now:
+         - the merge streams (heapq.merge)
+         - files over 5 MB (10 data dumps) are skipped
+         - pages are cut at 500,000 characters
+         - partials are flushed every 100,000 postings
+         - nltk (90 MB just to import) was replaced by snowballstemmer's
+           Porter stemmer
+     - Final peaks: indexer 115 MB, page_rank.py 104 MB, search 51-59 MB.
+       Index: index.jsonl 117 MB; with the lexicon, 132 MB.
+
+
+EXTRA CREDIT
+------------
+[F8] Duplicate removal (indexer.py, DuplicateDetector).
+     - Exact: MD5 of the page's visible text. Removed 4,640 pages, mostly the
+       same URL crawled twice.
+     - Near: 64-bit SimHash of the page's 3-word shingles. Pages within 2
+       bits of an already-indexed page are skipped. Removed 4,439 pages,
+       e.g. ngs.ics.uci.edu/blog/page/N vs /author/ramesh/page/N (the same
+       post list under two URLs).
+     - Tuning: our first version hashed term frequencies with a 3-bit
+       threshold. It wrongly merged different Informatics news articles,
+       because their shared site template dominated the term counts.
+       Shingles plus 2 bits fixed this: on sample domains, every pair within
+       2 bits shared 90%+ of its words.
+     - Result: 46,303 pages indexed instead of 55,382 (16% fewer), so
+       copies of a page no longer take up several of the top 5 slots.
+
+[F9] PageRank (page_rank.py). Power iteration (damping 0.85) over the
+     links between indexed pages, run once after indexing. search.py adds
+         0.05 * log-scaled PageRank (0 to 1)
+     to the cosine score. Weights 0.05/0.1/0.2 were compared on these
+     queries:
+     - 0.05 moved hub pages to #1 for "cristina lopes", "donald bren hall",
+       "statistics" and "hackathon".
+     - 0.1 and above let site-template pages (wiki preference pages, the ML
+       repository's About/Contact pages, linked from every page of their
+       site) crowd the results.
+
+Local GUI (gui.py): the same search() in a tkinter window. It was tested by
+running queries from the window (automated in test_extras.py).

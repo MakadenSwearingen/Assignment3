@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 from time import perf_counter
 
-from document_retriever import DocRetriever
+from document_retriever import DocRetriever, load_pagerank
 from index_retriever import IndexRetriever
 from query_processor import boolean_and, process_query
 
@@ -32,10 +32,15 @@ MAX_COMMON_TERMS = 3
 # average: norm' = (1 - PIVOT_SLOPE) * average norm + PIVOT_SLOPE * norm.
 PIVOT_SLOPE = 0.3
 
+# How much PageRank (a 0-1 prior, see document_retriever.load_pagerank) adds
+# to a document's cosine score. Tuned on the queries in TEST.txt.
+PAGERANK_WEIGHT = 0.05
 
-def search(query, retriever, doc_urls, doc_norms, top_k=5):
+
+def search(query, retriever, doc_urls, doc_norms, top_k=5, pagerank=None):
     """
-    Rank documents for a query with tf-idf cosine similarity (lnc.ltc).
+    Rank documents for a query with tf-idf cosine similarity (lnc.ltc),
+    plus a PageRank bonus when pagerank (a list of 0-1 priors) is given.
 
     Returns (number of candidate documents, [(score, doc_id, url), ...]),
     best result first.
@@ -88,9 +93,12 @@ def search(query, retriever, doc_urls, doc_norms, top_k=5):
     ranked = []
     for d in candidates:
         doc_norm = (1 - PIVOT_SLOPE) * pivot + PIVOT_SLOPE * doc_norms[d]
+        score = scores[d] / (query_norm * doc_norm)
+        if pagerank:
+            score += PAGERANK_WEIGHT * pagerank[d]
         # Negated so the smallest tuple is the best: most terms matched,
         # then highest score, then lowest doc_id.
-        ranked.append((-matched_terms[d], -scores[d] / (query_norm * doc_norm), d))
+        ranked.append((-matched_terms[d], -score, d))
 
     # 5. Pop the best documents off a heap (no need to sort them all).
     #    Pages crawled twice under the same URL appear once.
@@ -114,10 +122,28 @@ def print_results(query, total, results, elapsed_ms):
     print()
 
 
-def run_query(query, retriever, doc_urls, doc_norms, top_k):
-    """Search, time it, and print the results."""
+def open_index(index_dir):
+    """
+    Load what search keeps in memory: (retriever, urls, norms, pagerank).
+    pagerank is None if page_rank.py has not been run. Exits if no index.
+    """
+    index_dir = Path(index_dir)
+    needed = ["index.jsonl", "lexicon.txt", "lexicon_index.json", "documents.jsonl"]
+    if not all((index_dir / name).exists() for name in needed):
+        sys.exit(
+            f"No index found in '{index_dir}'. Build one first:\n"
+            f"  python indexer.py <corpus_dir> --output {index_dir}"
+        )
+
+    doc_urls, doc_norms = DocRetriever(index_dir / "documents.jsonl").load()
+    return IndexRetriever(index_dir), doc_urls, doc_norms, load_pagerank(index_dir)
+
+
+def run_query(query, engine, top_k):
+    """Search, time it, and print the results. engine comes from open_index."""
+    retriever, doc_urls, doc_norms, pagerank = engine
     start = perf_counter()
-    total, results = search(query, retriever, doc_urls, doc_norms, top_k)
+    total, results = search(query, retriever, doc_urls, doc_norms, top_k, pagerank)
     elapsed_ms = (perf_counter() - start) * 1000
     print_results(query, total, results, elapsed_ms)
 
@@ -136,23 +162,19 @@ def main():
     )
     args = parser.parse_args()
 
-    index_dir = Path(args.index_dir)
-    needed = ["index.jsonl", "lexicon.txt", "lexicon_index.json", "documents.jsonl"]
-    if not all((index_dir / name).exists() for name in needed):
-        sys.exit(
-            f"No index found in '{index_dir}'. Build one first:\n"
-            f"  python indexer.py <corpus_dir> --output {index_dir}"
-        )
-
-    # Only the document table and the small sparse lexicon stay in memory.
+    # Only the document table, PageRank and the small sparse lexicon stay
+    # in memory; postings are read from disk per query.
     print("Loading index...")
     start = perf_counter()
-    doc_urls, doc_norms = DocRetriever(index_dir / "documents.jsonl").load()
-    with IndexRetriever(index_dir) as retriever:
-        print(f"Ready: {len(doc_urls)} documents ({perf_counter() - start:.1f} s)\n")
+    engine = open_index(args.index_dir)
+    retriever, doc_urls, _norms, pagerank = engine
+    with retriever:
+        pr_note = "with PageRank" if pagerank else "no pagerank.json, PageRank off"
+        print(f"Ready: {len(doc_urls)} documents, {pr_note} "
+              f"({perf_counter() - start:.1f} s)\n")
 
         if args.query is not None:
-            run_query(args.query, retriever, doc_urls, doc_norms, args.top_k)
+            run_query(args.query, engine, args.top_k)
             return
 
         print("UCI Search Engine")
@@ -168,7 +190,7 @@ def main():
             if query.lower() == "exit":
                 break
             if query:
-                run_query(query, retriever, doc_urls, doc_norms, args.top_k)
+                run_query(query, engine, args.top_k)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ Files written to the output directory:
 """
 
 import argparse
+import hashlib
 import heapq
 import json
 import math
@@ -53,14 +54,20 @@ IGNORED_TAGS = ["script", "style", "noscript"]
 # to parse; they are skipped. For other large pages, like real crawlers, only
 # the first MAX_PAGE_CHARS characters are indexed.
 MAX_FILE_BYTES = 5_000_000
-MAX_PAGE_CHARS = 1_000_000
+MAX_PAGE_CHARS = 500_000
 
 # The in-memory index is offloaded to a partial index on disk once it holds
-# this many postings (about 25-35 MB of RAM), so memory use stays bounded.
-FLUSH_POSTINGS = 250_000
+# this many postings (about 15 MB of RAM), so memory use stays bounded.
+FLUSH_POSTINGS = 100_000
 
 # One lexicon entry out of every LEXICON_BLOCK is kept in memory by search.
 LEXICON_BLOCK = 128
+
+# Pages whose 64-bit SimHash fingerprints differ in at most this many bits
+# are near duplicates. On sample domains, every pair within 2 bits shared
+# 90%+ of its words, while 3 bits already let through different news posts
+# with the same site template.
+NEAR_DUP_BITS = 2
 
 
 def tokenize(text):
@@ -73,10 +80,10 @@ def stem(token):
     return STEMMER.stemWord(token)
 
 
-def count_terms(text):
-    """Return {stemmed term: count} for text. Each distinct word is stemmed once."""
+def count_terms(tokens):
+    """Return {stemmed term: count} for tokens. Each distinct word is stemmed once."""
     counts = Counter()
-    for word, n in Counter(tokenize(text)).items():
+    for word, n in Counter(tokens).items():
         counts[stem(word)] += n
     return counts
 
@@ -90,8 +97,9 @@ def parse_page(page_path):
     """
     Read one crawled JSON page.
 
-    Returns (url, term counts, important-text weights), or None if the
-    file is unreadable or too large. BeautifulSoup copes with broken HTML.
+    Returns (url, term counts, important-text weights, text digest,
+    SimHash fingerprint), or None if the file is unreadable or too large.
+    BeautifulSoup copes with broken HTML.
     """
     try:
         if page_path.stat().st_size > MAX_FILE_BYTES:
@@ -116,16 +124,84 @@ def parse_page(page_path):
         element.decompose()
 
     # Every word on the page is indexed; no stop words are removed.
-    term_counts = count_terms(soup.get_text(" ", strip=True))
+    text = soup.get_text(" ", strip=True)
+    tokens = tokenize(text)
+    term_counts = count_terms(tokens)
 
     # Words in titles, headings and bold text earn extra weight.
     important = Counter()
     for tag, weight in TAG_WEIGHTS.items():
         for element in soup.find_all(tag):
-            for term, n in count_terms(element.get_text(" ", strip=True)).items():
+            tokens_in_tag = tokenize(element.get_text(" ", strip=True))
+            for term, n in count_terms(tokens_in_tag).items():
                 important[term] += n * weight
 
-    return url, term_counts, important
+    # Fingerprints for duplicate detection: one of the exact text, one
+    # (SimHash) that stays almost the same when the text changes a little.
+    digest = hashlib.md5(text.encode("utf-8")).digest()
+    fingerprint = simhash(shingles(tokens))
+
+    return url, term_counts, important, digest, fingerprint
+
+
+def shingles(tokens, size=3):
+    """The set of word sequences of the given size, e.g. "machine learning research"."""
+    return {" ".join(tokens[i:i + size]) for i in range(len(tokens) - size + 1)}
+
+
+def simhash(features):
+    """
+    64-bit SimHash fingerprint of a set of features (here: shingles).
+
+    Each feature is hashed to 64 bits. A fingerprint bit is 1 if more than
+    half of the features have that bit set. Pages sharing almost all of their
+    shingles get fingerprints that differ in only a few bits.
+    """
+    # md5, not hash(): Python's hash() of a string changes between runs.
+    hashes = [
+        int.from_bytes(hashlib.md5(f.encode("utf-8")).digest()[:8], "big")
+        for f in features
+    ]
+    fingerprint = 0
+    for bit in range(64):
+        if 2 * sum(h >> bit & 1 for h in hashes) > len(hashes):
+            fingerprint |= 1 << bit
+    return fingerprint
+
+
+class DuplicateDetector:
+    """
+    Finds pages whose content was already indexed, so they can be skipped.
+
+    Exact duplicates: identical visible text (same MD5 digest).
+    Near duplicates: SimHash fingerprints at most NEAR_DUP_BITS apart.
+    Comparing every pair of pages would be far too slow, so each fingerprint
+    is cut into 3 bands (22, 21 and 21 bits). Two fingerprints within 2 bits
+    of each other must match exactly in at least one band (2 differing bits
+    can touch at most 2 bands), so only pages sharing a band are compared.
+    """
+
+    BANDS = [(0, 22), (22, 21), (43, 21)]  # (first bit, number of bits)
+
+    def __init__(self):
+        self.digests = set()
+        self.buckets = [defaultdict(list) for _ in self.BANDS]
+
+    def check(self, digest, fingerprint):
+        """Return "exact", "near" or None (new page, which is remembered)."""
+        if digest in self.digests:
+            return "exact"
+
+        bands = [(fingerprint >> start) & ((1 << size) - 1) for start, size in self.BANDS]
+        for bucket, band in zip(self.buckets, bands):
+            for other in bucket.get(band, ()):
+                if (fingerprint ^ other).bit_count() <= NEAR_DUP_BITS:
+                    return "near"
+
+        self.digests.add(digest)
+        for bucket, band in zip(self.buckets, bands):
+            bucket[band].append(fingerprint)
+        return None
 
 
 def find_json_files(corpus_dir):
@@ -245,6 +321,8 @@ def index_corpus(
     partial_paths = []
     document_count = 0
     skipped_count = 0
+    duplicates = Counter()  # "exact" / "near" -> pages skipped
+    detector = DuplicateDetector()
     start = perf_counter()
 
     def flush():
@@ -265,7 +343,12 @@ def index_corpus(
                 skipped_count += 1
                 continue
 
-            url, term_counts, important = parsed
+            url, term_counts, important, digest, fingerprint = parsed
+            kind = detector.check(digest, fingerprint)
+            if kind:
+                duplicates[kind] += 1
+                continue
+
             doc_id = document_count
 
             documents_file.write(
@@ -303,6 +386,8 @@ def index_corpus(
     metadata = {
         "documents_indexed": document_count,
         "documents_skipped": skipped_count,
+        "exact_duplicates": duplicates["exact"],
+        "near_duplicates": duplicates["near"],
         "unique_tokens": unique_tokens,
         "index_size_kb": round(index_size_kb, 2),
         "total_index_size_kb": round(total_size_kb, 2),
@@ -318,6 +403,8 @@ def index_corpus(
     print("===== INDEXING COMPLETE =====")
     print(f"Indexed documents    : {document_count}")
     print(f"Skipped documents    : {skipped_count}")
+    print(f"Exact duplicates     : {duplicates['exact']}")
+    print(f"Near duplicates      : {duplicates['near']}")
     print(f"Unique stemmed tokens: {unique_tokens}")
     print(f"index.jsonl size (KB): {index_size_kb:.2f}")
     print(f"All index files (KB) : {total_size_kb:.2f}")

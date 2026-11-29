@@ -37,11 +37,11 @@ PAGES = {
     ),
     "e.json": (
         "https://example.com/garden-title",
-        "<html><title>Gardening</title><body><p>tips</p></body></html>",
+        "<html><title>Gardening</title><body><p>tips daily</p></body></html>",
     ),
     "f.json": (
         "https://example.com/garden-body",
-        "<html><body><p>gardening tips</p></body></html>",
+        "<html><body><p>gardening tips weekly</p></body></html>",
     ),
 }
 
