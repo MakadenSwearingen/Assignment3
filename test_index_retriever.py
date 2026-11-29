@@ -14,51 +14,34 @@ import pytest
 from index_retriever import IndexRetriever
 
 
-INDEX_PATH = Path(os.environ.get("INDEX_DIR", "index_data")) / "index.jsonl"
+INDEX_DIR = Path(os.environ.get("INDEX_DIR", "index_data"))
 
 pytestmark = pytest.mark.skipif(
-    not INDEX_PATH.exists(), reason=f"no index at {INDEX_PATH}"
+    not (INDEX_DIR / "lexicon_index.json").exists(), reason=f"no index at {INDEX_DIR}"
 )
 
 
 @pytest.fixture(scope="module")
 def retriever():
-    with IndexRetriever(INDEX_PATH) as r:
+    with IndexRetriever(INDEX_DIR) as r:
         yield r
 
 
 def test_existing_term(retriever):
+    df, _offset = retriever.lookup("machin")
     postings = retriever.get_postings("machin")
 
-    assert postings is not None
-    assert len(postings) > 0
-
+    assert len(postings) == df > 0
     for posting in postings:
-        assert len(posting) == 2
-        assert isinstance(posting[0], int)
-        assert isinstance(posting[1], int)
+        assert len(posting) == 3  # [doc_id, tf, imp]
+        assert all(isinstance(value, int) for value in posting)
+
+
+def test_postings_sorted_by_doc_id(retriever):
+    doc_ids = [posting[0] for posting in retriever.get_postings("learn")]
+    assert doc_ids == sorted(doc_ids)
 
 
 def test_nonexistent_term(retriever):
-    postings = retriever.get_postings("thisworddefinitelydoesnotexist")
-
-    assert postings == []
-
-
-def test_multiple_terms(retriever):
-    terms = ["machin", "learn"]
-
-    posting_lists = retriever.get_postings_for_terms(terms)
-
-    assert len(posting_lists) == 2
-
-    for postings in posting_lists:
-        assert isinstance(postings, list)
-
-
-def test_missing_term_returns_no_results(retriever):
-    terms = ["machin", "thisworddefinitelydoesnotexist"]
-
-    posting_lists = retriever.get_postings_for_terms(terms)
-
-    assert posting_lists == []
+    assert retriever.lookup("thisworddefinitelydoesnotexist") is None
+    assert retriever.get_postings("thisworddefinitelydoesnotexist") == []

@@ -1,27 +1,66 @@
 #!/usr/bin/env python3
+"""
+Indexer: builds the inverted index for the crawled corpus on disk.
 
+Usage:
+    python indexer.py <corpus_dir> [-o index_data] [--flush-postings 250000] [--clean]
+
+Files written to the output directory:
+    index.jsonl         one line per term: {"term": t, "postings": [[doc_id, tf, imp], ...]}
+    lexicon.txt         one line per term: term <TAB> df <TAB> byte offset of its line in index.jsonl
+    lexicon_index.json  every LEXICON_BLOCK-th term of lexicon.txt and where it starts
+    documents.jsonl     one line per document: {"doc_id", "url", "norm"}
+    metadata.json       index statistics
+    partials/           partial indexes flushed to disk while indexing
+"""
 
 import argparse
+import heapq
 import json
 import math
+import os
 import re
 import shutil
 import warnings
 from collections import Counter, defaultdict
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 from time import perf_counter
 from urllib.parse import urldefrag
 
+import snowballstemmer
 from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
-from nltk.stem import PorterStemmer
 
-# Some crawled pages are XML (feeds, sitemaps). html.parser still extracts
-# their text fine, so the warning is just noise.
+# Some pages are XML (feeds, sitemaps); html.parser still reads their text.
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
-IMPORTANT_TAGS = ("title", "h1", "h2", "h3", "b", "strong")
+
+# Porter stemmer. snowballstemmer is used instead of nltk because importing
+# nltk loads numpy/scipy (~90 MB of RAM) that we never use.
+STEMMER = snowballstemmer.stemmer("porter")
+
+# Extra weight a word gets each time it appears inside one of these tags.
+TAG_WEIGHTS = {"title": 3, "h1": 2, "h2": 2, "h3": 2, "b": 1, "strong": 1}
+
+# Code and styling, not page text.
+IGNORED_TAGS = ["script", "style", "noscript"]
+
+# Size limits that keep the indexer's memory small. A handful of "pages" are
+# 5-90 MB data dumps (file listings, genome data) that would take GBs of RAM
+# to parse; they are skipped. For other large pages, like real crawlers, only
+# the first MAX_PAGE_CHARS characters are indexed.
+MAX_FILE_BYTES = 5_000_000
+MAX_PAGE_CHARS = 1_000_000
+
+# The in-memory index is offloaded to a partial index on disk once it holds
+# this many postings (about 25-35 MB of RAM), so memory use stays bounded.
+FLUSH_POSTINGS = 250_000
+
+# One lexicon entry out of every LEXICON_BLOCK is kept in memory by search.
+LEXICON_BLOCK = 128
 
 
 def tokenize(text):
@@ -29,202 +68,204 @@ def tokenize(text):
     return [match.group(0).lower() for match in TOKEN_RE.finditer(text)]
 
 
-def stem_tokens(tokens, stemmer):
-    """Stem a sequence of tokens with Porter stemming."""
-    return [stemmer.stem(token) for token in tokens]
+def stem(token):
+    """Porter-stem one token."""
+    return STEMMER.stemWord(token)
 
 
-def parse_page(page_path, stemmer):
+def count_terms(text):
+    """Return {stemmed term: count} for text. Each distinct word is stemmed once."""
+    counts = Counter()
+    for word, n in Counter(tokenize(text)).items():
+        counts[stem(word)] += n
+    return counts
+
+
+def term_weight(tf, imp):
+    """Log-scaled weight of a term in a document; important text adds to tf."""
+    return 1 + math.log10(tf + imp)
+
+
+def parse_page(page_path):
     """
-    Read one crawler JSON file and return:
-        url, normal text token counts, important token counts
+    Read one crawled JSON page.
 
-    The crawler JSON format contains url, content, and encoding.
-    Broken HTML is handled by BeautifulSoup
+    Returns (url, term counts, important-text weights), or None if the
+    file is unreadable or too large. BeautifulSoup copes with broken HTML.
     """
     try:
+        if page_path.stat().st_size > MAX_FILE_BYTES:
+            return None
         with page_path.open("r", encoding="utf-8", errors="replace") as f:
             page = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
 
     url = page.get("url")
-    content = page.get("content", "")
-
     if not isinstance(url, str):
         return None
+    url = urldefrag(url)[0]  # ignore #fragments
 
-    # Assignment 3 says URL fragments should be ignored.
-    url = urldefrag(url)[0]
-
-    if isinstance(content, bytes):
-        content = content.decode(page.get("encoding") or "utf-8", errors="replace")
-    elif not isinstance(content, str):
+    content = page.get("content", "")
+    if not isinstance(content, str):
         content = str(content)
+    content = content[:MAX_PAGE_CHARS]
 
-    # Reused from Assignment 2: BeautifulSoup is used to parse crawler HTML.
     soup = BeautifulSoup(content, "html.parser")
+    for element in soup(IGNORED_TAGS):
+        element.decompose()
 
-    # All visible/page text is indexed. Stop words are intentionally NOT removed.
-    normal_text = soup.get_text(" ", strip=True)
-    normal_tokens = stem_tokens(tokenize(normal_text), stemmer)
+    # Every word on the page is indexed; no stop words are removed.
+    term_counts = count_terms(soup.get_text(" ", strip=True))
 
-    # Important text receives separate counts so later milestones can weight it.
-    important_text_parts = []
-    for tag in IMPORTANT_TAGS:
+    # Words in titles, headings and bold text earn extra weight.
+    important = Counter()
+    for tag, weight in TAG_WEIGHTS.items():
         for element in soup.find_all(tag):
-            important_text_parts.append(element.get_text(" ", strip=True))
+            for term, n in count_terms(element.get_text(" ", strip=True)).items():
+                important[term] += n * weight
 
-    important_tokens = stem_tokens(
-        tokenize(" ".join(important_text_parts)), stemmer
-    )
-
-    return url, Counter(normal_tokens), Counter(important_tokens)
+    return url, term_counts, important
 
 
 def find_json_files(corpus_dir):
-    """Find JSON documents recursively in the corpus directory."""
-    return sorted(
-        path for path in corpus_dir.rglob("*.json") if path.is_file()
+    """Yield the JSON pages under corpus_dir one at a time, in a fixed order."""
+    for root, dirs, files in os.walk(corpus_dir):
+        dirs.sort()  # visit folders in sorted order
+        for name in sorted(files):
+            if name.endswith(".json"):
+                yield Path(root) / name
+
+
+def document_norm(term_counts, important):
+    """Length of the document's weight vector, used for cosine similarity."""
+    return math.sqrt(
+        sum(
+            term_weight(tf, important.get(term, 0)) ** 2
+            for term, tf in term_counts.items()
+        )
     )
 
 
 def write_partial_index(index, output_path):
-    """
-    Write one partial inverted index as JSON Lines.
-
-    Each line:
-      {"term": "...", "postings": [[doc_id, tf], ...]}
-    """
+    """Write the in-memory index to disk, one term per line, sorted by term."""
     with output_path.open("w", encoding="utf-8") as f:
         for term in sorted(index):
-            postings = [
-                [doc_id, tf]
-                for doc_id, tf in sorted(index[term].items())
-            ]
             f.write(
                 json.dumps(
-                    {"term": term, "postings": postings},
-                    separators=(",", ":"),
+                    {"term": term, "postings": index[term]}, separators=(",", ":")
                 )
                 + "\n"
             )
 
 
-def document_norm(term_counts):
+def read_partial(path, partial_no):
+    """Yield (term, partial_no, postings) for each line of a partial index."""
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            record = json.loads(line)
+            yield record["term"], partial_no, record["postings"]
+
+
+def merge_partials(partial_paths, output_dir, lexicon_block=LEXICON_BLOCK):
     """
-    Return the lnc vector length of one document:
-        sqrt(sum over terms of (1 + log10(tf))^2)
+    Merge the sorted partial indexes into index.jsonl in one streaming pass.
 
-    Stored per document so search can do cosine normalization without
-    scanning every posting in the index.
+    heapq.merge reads one line at a time from each partial, so only the
+    current term's postings are in memory. Partials hold increasing doc_id
+    ranges, so joining a term's postings in partial order keeps them sorted.
+
+    Also writes lexicon.txt (term -> df, offset in index.jsonl) and
+    lexicon_index.json (every lexicon_block-th term -> offset in lexicon.txt).
+    Returns the number of unique terms.
     """
-    return math.sqrt(
-        sum((1 + math.log10(tf)) ** 2 for tf in term_counts.values())
-    )
+    streams = [read_partial(path, i) for i, path in enumerate(partial_paths)]
+    block_terms, block_offsets = [], []
+    term_count = 0
 
+    # Binary mode so tell() gives exact byte offsets on every OS.
+    with (output_dir / "index.jsonl").open("wb") as index_file, (
+        output_dir / "lexicon.txt"
+    ).open("wb") as lexicon_file:
+        for term, group in groupby(heapq.merge(*streams), key=itemgetter(0)):
+            postings = []
+            for _term, _partial_no, part in group:
+                postings.extend(part)
 
-def merge_partials(partial_paths, final_path, lexicon_path):
-    """
-    Merge all partial JSONL indexes into one sorted JSONL index.
+            if term_count % lexicon_block == 0:
+                block_terms.append(term)
+                block_offsets.append(lexicon_file.tell())
 
-    While writing the final index, the byte offset where each term's line
-    starts is recorded in a lexicon (term -> offset). The search component
-    loads only this lexicon and seeks into the index file for postings,
-    so it never has to load the inverted index itself into memory.
-    """
-    merged_terms = defaultdict(dict)
-
-    for partial_path in partial_paths:
-        with partial_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                record = json.loads(line)
-                term = record["term"]
-
-                for doc_id, tf in record["postings"]:
-                    merged_terms[term][int(doc_id)] = (
-                        merged_terms[term].get(int(doc_id), 0) + int(tf)
+            lexicon_file.write(
+                f"{term}\t{len(postings)}\t{index_file.tell()}\n".encode("utf-8")
+            )
+            index_file.write(
+                (
+                    json.dumps(
+                        {"term": term, "postings": postings}, separators=(",", ":")
                     )
+                    + "\n"
+                ).encode("utf-8")
+            )
+            term_count += 1
 
-    lexicon = {}
+    with (output_dir / "lexicon_index.json").open("w", encoding="utf-8") as f:
+        json.dump(
+            {"block": lexicon_block, "terms": block_terms, "offsets": block_offsets},
+            f,
+            separators=(",", ":"),
+        )
 
-    # Binary mode so byte offsets are exact (text mode on Windows would
-    # silently turn "\n" into "\r\n" and shift every offset).
-    with final_path.open("wb") as f:
-        for term in sorted(merged_terms):
-            postings = [
-                [doc_id, tf]
-                for doc_id, tf in sorted(merged_terms[term].items())
-            ]
-            lexicon[term] = f.tell()
-            line = json.dumps(
-                {"term": term, "postings": postings},
-                separators=(",", ":"),
-            ) + "\n"
-            f.write(line.encode("utf-8"))
-
-    with lexicon_path.open("w", encoding="utf-8") as f:
-        json.dump(lexicon, f, separators=(",", ":"))
-
-    return len(merged_terms)
+    return term_count
 
 
-def index_corpus(corpus_dir, output_dir, flush_docs=5000, clean=False):
-    """
-    Build the inverted index on disk.
-
-    Output files in output_dir:
-        index.jsonl      one line per term: {"term", "postings": [[doc_id, tf]]}
-        lexicon.json     term -> byte offset of its line in index.jsonl
-        documents.jsonl  one line per doc: {"doc_id", "url", "norm"}
-        metadata.json    index statistics for the report
-        partials/        partial indexes flushed during construction
-    """
+def index_corpus(
+    corpus_dir,
+    output_dir,
+    flush_postings=FLUSH_POSTINGS,
+    clean=False,
+    lexicon_block=LEXICON_BLOCK,
+):
+    """Build the full index on disk and return its statistics."""
     corpus_dir = Path(corpus_dir)
     output_dir = Path(output_dir)
 
-    if not corpus_dir.exists() or not corpus_dir.is_dir():
-        raise FileNotFoundError(
-            f"Corpus directory does not exist: {corpus_dir}"
-        )
+    if not corpus_dir.is_dir():
+        raise FileNotFoundError(f"Corpus directory does not exist: {corpus_dir}")
 
     if clean and output_dir.exists():
         shutil.rmtree(output_dir)
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     partial_dir = output_dir / "partials"
     partial_dir.mkdir(parents=True, exist_ok=True)
 
-    json_files = find_json_files(corpus_dir)
-
-    if not json_files:
-        raise RuntimeError(f"No JSON files found in {corpus_dir}")
-
-    stemmer = PorterStemmer()
-
-    # term -> doc_id -> term frequency
-    in_memory_index = defaultdict(dict)
-
-    documents_path = output_dir / "documents.jsonl"
+    # term -> [(doc_id, tf, imp), ...]; docs arrive in id order, so lists stay sorted
+    in_memory_index = defaultdict(list)
+    postings_in_memory = 0
     partial_paths = []
-
     document_count = 0
     skipped_count = 0
-    partial_number = 0
-
     start = perf_counter()
 
-    with documents_path.open("w", encoding="utf-8") as documents_file:
-        for page_path in json_files:
-            parsed = parse_page(page_path, stemmer)
+    def flush():
+        """Offload the in-memory index to a new partial file and clear it."""
+        nonlocal postings_in_memory
+        path = partial_dir / f"partial_{len(partial_paths):04d}.jsonl"
+        write_partial_index(in_memory_index, path)
+        partial_paths.append(path)
+        in_memory_index.clear()
+        postings_in_memory = 0
+        print(f"Flushed {path.name} after {document_count} documents")
 
+    documents_path = output_dir / "documents.jsonl"
+    with documents_path.open("w", encoding="utf-8") as documents_file:
+        for page_path in find_json_files(corpus_dir):
+            parsed = parse_page(page_path)
             if parsed is None:
                 skipped_count += 1
                 continue
 
-            url, term_counts, _important_counts = parsed
-
-            # Every successfully parsed page gets a numeric document ID.
+            url, term_counts, important = parsed
             doc_id = document_count
 
             documents_file.write(
@@ -232,7 +273,7 @@ def index_corpus(corpus_dir, output_dir, flush_docs=5000, clean=False):
                     {
                         "doc_id": doc_id,
                         "url": url,
-                        "norm": round(document_norm(term_counts), 6),
+                        "norm": round(document_norm(term_counts, important), 6),
                     },
                     separators=(",", ":"),
                 )
@@ -240,45 +281,23 @@ def index_corpus(corpus_dir, output_dir, flush_docs=5000, clean=False):
             )
 
             for term, tf in term_counts.items():
-                in_memory_index[term][doc_id] = tf
-
+                in_memory_index[term].append((doc_id, tf, important.get(term, 0)))
+            postings_in_memory += len(term_counts)
             document_count += 1
 
-            if document_count % flush_docs == 0:
-                partial_path = partial_dir / (
-                    f"partial_{partial_number:04d}.jsonl"
-                )
-                write_partial_index(in_memory_index, partial_path)
-                partial_paths.append(partial_path)
+            if postings_in_memory >= flush_postings:
+                flush()
 
-                print(
-                    f"Flushed partial index "
-                    f"{partial_path.name} after {document_count} documents"
-                )
-
-                in_memory_index.clear()
-                partial_number += 1
-
-    # Flush the final non-empty in-memory index.
+    if document_count == 0:
+        raise RuntimeError(f"No JSON pages could be indexed in {corpus_dir}")
     if in_memory_index:
-        partial_path = partial_dir / f"partial_{partial_number:04d}.jsonl"
-        write_partial_index(in_memory_index, partial_path)
-        partial_paths.append(partial_path)
+        flush()
 
-        print(
-            f"Flushed partial index "
-            f"{partial_path.name} after {document_count} documents"
-        )
+    unique_tokens = merge_partials(partial_paths, output_dir, lexicon_block)
 
-    final_index_path = output_dir / "index.jsonl"
-    lexicon_path = output_dir / "lexicon.json"
-    unique_tokens = merge_partials(
-        partial_paths, final_index_path, lexicon_path
-    )
-
-    # Calculate the final index size in KB.
-    index_size_kb = final_index_path.stat().st_size / 1024.0
-
+    index_files = ["index.jsonl", "lexicon.txt", "lexicon_index.json"]
+    index_size_kb = (output_dir / "index.jsonl").stat().st_size / 1024
+    total_size_kb = sum((output_dir / name).stat().st_size for name in index_files) / 1024
     elapsed = perf_counter() - start
 
     metadata = {
@@ -286,13 +305,12 @@ def index_corpus(corpus_dir, output_dir, flush_docs=5000, clean=False):
         "documents_skipped": skipped_count,
         "unique_tokens": unique_tokens,
         "index_size_kb": round(index_size_kb, 2),
+        "total_index_size_kb": round(total_size_kb, 2),
         "partial_indexes": len(partial_paths),
-        "flush_docs": flush_docs,
-        "index_file": str(final_index_path),
-        "lexicon_file": str(lexicon_path),
-        "documents_file": str(documents_path),
+        "flush_postings": flush_postings,
+        "lexicon_block": lexicon_block,
+        "build_seconds": round(elapsed, 1),
     }
-
     with (output_dir / "metadata.json").open("w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
 
@@ -301,53 +319,37 @@ def index_corpus(corpus_dir, output_dir, flush_docs=5000, clean=False):
     print(f"Indexed documents    : {document_count}")
     print(f"Skipped documents    : {skipped_count}")
     print(f"Unique stemmed tokens: {unique_tokens}")
-    print(f"Index size (KB)      : {index_size_kb:.2f}")
+    print(f"index.jsonl size (KB): {index_size_kb:.2f}")
+    print(f"All index files (KB) : {total_size_kb:.2f}")
     print(f"Partial indexes      : {len(partial_paths)}")
-    print(f"Processing time (s)  : {elapsed:.2f}")
-    print(f"Final index          : {final_index_path}")
-    print(f"Lexicon (offsets)    : {lexicon_path}")
+    print(f"Processing time (s)  : {elapsed:.1f}")
     print()
 
     return metadata
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Build the Assignment 3 inverted index."
+    parser = argparse.ArgumentParser(description="Build the inverted index.")
+    parser.add_argument("corpus", help="Path to the extracted corpus (e.g. DEV)")
+    parser.add_argument(
+        "-o", "--output", default="index_data",
+        help="Directory for the index files (default: index_data)",
     )
     parser.add_argument(
-        "corpus",
-        help="Path to the extracted Developer corpus directory",
+        "--flush-postings", type=int, default=FLUSH_POSTINGS,
+        help="Offload a partial index once it holds N postings "
+        f"(default: {FLUSH_POSTINGS})",
     )
     parser.add_argument(
-        "-o",
-        "--output",
-        default="index_data",
-        help="Directory for generated index files (default: index_data)",
+        "--clean", action="store_true",
+        help="Delete the output directory first",
     )
-    parser.add_argument(
-        "--flush-docs",
-        type=int,
-        default=5000,
-        help="Flush after this many documents (default: 5000)",
-    )
-    parser.add_argument(
-        "--clean",
-        action="store_true",
-        help="Delete the existing output directory before indexing",
-    )
-
     args = parser.parse_args()
 
-    if args.flush_docs <= 0:
-        parser.error("--flush-docs must be greater than zero")
+    if args.flush_postings <= 0:
+        parser.error("--flush-postings must be greater than zero")
 
-    index_corpus(
-        corpus_dir=args.corpus,
-        output_dir=args.output,
-        flush_docs=args.flush_docs,
-        clean=args.clean,
-    )
+    index_corpus(args.corpus, args.output, args.flush_postings, args.clean)
 
 
 if __name__ == "__main__":
