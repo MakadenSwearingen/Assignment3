@@ -1,208 +1,55 @@
-TEST QUERIES
-============
+TEST QUERIES - CS121 Assignment 3
 
-We evaluated the engine with the 26 queries below, looking at the top 5
-results (effectiveness) and the response time (efficiency). "Before" is the
-Milestone 2 engine: strict Boolean AND, plain lnc.ltc cosine, important text
-ignored. "Now" is the final engine, including the extra-credit duplicate
-removal and PageRank. The fixes are listed at the end as [F1]-[F9].
+30 queries, judged on their top-5 results and response time. Queries 1-20
+started out poor; 21-30 started out good and stayed good. Fixes A-F are
+explained at the bottom.
 
-All queries now answer in under 50 ms (the slowest was 210 ms before), and the
-search process uses about 50-60 MB of RAM (307 MB before).
+STARTED POOR (what was wrong -> fixes applied)
+ 1. machine learning - short image and listing pages ranked first -> B, F
+ 2. master of software engineering - MSWE home page only #4 -> A, D (now #1)
+ 3. cristina lopes - her profile #3, behind news and lab pages -> A, B, F
+    (now #1)
+ 4. informatics - a tiny XML stub (xmlrpc.php) ranked #1 -> B
+ 5. research - one-line slide pages -> B, F
+ 6. computer science department - an iCal feed and contact pages -> A, B
+ 7. student clubs - five copies of a site-search page -> A, B
+ 8. data science - a source-code directory listing -> B
+ 9. graduate admissions - a sponsors page ranked #1 -> A, B
+10. donald bren hall - personal contact pages listing the address -> A, B, F
+11. alex thornton - his faculty profile not in the top 5 -> A (now #1)
+12. statistics - a slide page -> A, B, F
+13. programming languages - slides and a game page -> B
+14. ACM - short slides -> B (small gain)
+15. machne learning (typo) - 0 results under strict AND -> C
+16. the of and to in a for - slowest query (210 ms; ideal is under 100 ms)
+    -> D, E (now ~47 ms)
+17. uci ics - XML stubs -> B. Still poor: both words are on almost every page.
+18. where is the ics student affairs office - course pages -> D. Still weak:
+    there is no phrase matching.
+19. how to apply to the phd program - personal pages -> D. Still weak, as #18.
+20. networking - slides and javadoc pages. Still mediocre.
 
-
-Queries that started out POOR
------------------------------
- 1. machine learning
-    Before: image-detail pages (cbcl ...detail.php?media=*.jpg) and dataset
-    directory listings: very short pages win under plain cosine.
-    Fix: [F3] pivoted length normalization, [F9] PageRank. Now: a machine
-    learning class list and CML (Center for Machine Learning) pages.
-
- 2. master of software engineering
-    Before: personal pages that mention the words; mswe.ics.uci.edu was #4.
-    Fix: [F2] title/heading weighting, [F5] "of" is skipped as a common term.
-    Now: mswe.ics.uci.edu is #1, followed by the Informatics MSWE pages.
-
- 3. cristina lopes
-    Before: her profile was #3 behind a lab page and a news post.
-    Fix: [F2], [F3], [F9]. Now: her Informatics faculty profile is #1, and
-    her lab (mondego) and ICS profile are also in the top 5.
-
- 4. informatics
-    Before: #1 was xmlrpc.php?rsd, a tiny machine-readable XML stub.
-    Fix: [F3]. Now: Informatics department pages (teaching, student
-    profiles, people).
-
- 5. research
-    Before: one-line presentation slide frames (sld022.htm).
-    Fix: [F3], [F9]. Now: research pages of ICS groups and the CS faculty
-    research listing.
-
- 6. computer science department
-    Before: an iCal feed and personal contact pages.
-    Fix: [F2], [F3]. Now: the Computer Science department faculty listing #1
-    and the ICS departments page.
-
- 7. student clubs
-    Before: five copies of a site-search results page (hombao ?s=...).
-    Fix: [F2], [F3]. Now: Student Council clubs, ICS student
-    organizations, a club mailing list.
-
- 8. data science
-    Before: a source-code directory listing.
-    Fix: [F3]. Now: the B.S. in Data Science page and data science news.
-
- 9. graduate admissions
-    Before: a symposium sponsors page was #1.
-    Fix: [F2], [F3]. Now: graduate application process pages (Informatics,
-    ICS, MCS handbook).
-
-10. donald bren hall
-    Before: personal contact pages whose address line says "Donald Bren Hall".
-    Fix: [F2], [F3], [F9]. Now: the "About Bren Hall" page is #1, then the
-    open-house and dedication pages.
-
-11. alex thornton
-    Before: a project guide was #1; his faculty profile was not in the top 5.
-    Fix: [F2]. Now: faculty profile #1, home page #2.
-
-12. statistics
-    Before: a presentation slide.
-    Fix: [F2], [F3], [F9]. Now: stat.uci.edu and its program pages.
-
-13. programming languages
-    Before: a slide and a Java game page.
-    Fix: [F3]. Now: the Programming Languages Research Group site.
-
-14. ACM
-    Before: short slides and personal service pages.
-    Fix: [F3]. Now: professional-service and publication pages that list ACM
-    roles, plus ACM news posts. Small gain.
-
-15. machne learning  (typo)
-    Before: 0 results: strict AND fails because "machne" is not indexed.
-    Fix: [F4] fall back to partial matches. Now: learning-related pages.
-    Still imperfect: there is no spelling correction.
-
-16. the of and to in a for  (efficiency)
-    Before: 210 ms. Every term is in ~50% of pages, so seven huge posting
-    lists were read and scored.
-    Fix: [F5] only the 3 rarest common terms are used, and [F6] a faster
-    scoring loop. Now: ~47 ms.
-
-17. uci ics
-    Before: xmlrpc.php?rsd stubs from many sites.
-    Fix: [F3] removed the stubs, but both words appear on almost every page,
-    so the query has little signal. Still POOR, even with PageRank, because
-    the ICS home page is not among the highest-PageRank pages in this crawl.
-
-18. where is the ics student affairs office
-    Before: course pages.
-    Fix: [F5] the common words are skipped. Now: undergraduate program pages.
-    Still weak: we do not use word positions, so "student affairs office" is
-    not matched as a phrase.
-
-19. how to apply to the phd program
-    Before: personal pages.
-    Fix: [F5]. Now: graduate program and FAQ pages appear. Still mediocre,
-    for the same reason as #18.
-
-20. networking
-    Before and after: lecture slides and javadoc pages. Still mediocre; there is
-    no single "networking" home page that uses the word much.
-
-
-Queries that started out GOOD (checked that they stayed good)
--------------------------------------------------------------
-21. sourcerer                       - project home page #1.
-22. ramesh jain                     - his ngs.ics.uci.edu pages.
-23. wics women in computer science  - WICS pages (also went from 49 ms to 10 ms).
-24. hackathon                       - hack.ics.uci.edu's hackathons page is now #1.
-25. genealogy                       - the ~dan/genealogy pages.
-26. security privacy                - SPROUT privacy project pages.
-    Also good before and after: artificial intelligence (CML AAAI pages, AI
-    course pages), software engineering courses, ics 121, to be or not to be
-    (fast: 60 ms -> 24 ms).
-
-    Trade-off we found: "david eppstein" was good before (his publication
-    pages). It now ranks his .git log files first, because they repeat his
-    name on every line. Pivoted normalization favors longer pages a bit more,
-    and we kept it because it fixed many more queries than it hurt.
-
+STARTED GOOD
+21. sourcerer                         26. security privacy
+22. ramesh jain                       27. artificial intelligence
+23. wics women in computer science    28. software engineering courses
+24. hackathon                         29. ics 121
+25. genealogy                         30. to be or not to be
+Not preserved: "david eppstein" now ranks his .git log files first, a side
+effect of fix B.
 
 FIXES
------
-[F1] Skip <script>, <style> and <noscript> content when indexing. JavaScript
-     and CSS were being indexed as page text.
-
-[F2] Important text. Each occurrence inside <title> (weight 3), <h1>-<h3>
-     (weight 2) or <b>/<strong> (weight 1) adds to the term's count, so the
-     document weight is 1 + log10(tf + imp). This was computed in Milestone 2
-     but never used.
-
-[F3] Pivoted document-length normalization (Singhal et al.). Plain cosine
-     divides by the document's vector length, which over-rewards one-line
-     pages (slides, XML stubs, image pages). We divide by
-         0.7 * (average length) + 0.3 * (document length)
-     instead. Slopes 1.0/0.7/0.5/0.4/0.3 were compared on these queries;
-     0.3 was best overall.
-
-[F4] AND first, then partial matches. If fewer than top-k pages contain
-     every term, pages containing some terms are added. Pages matching more
-     query terms always rank above pages matching fewer.
-
-[F5] Common-term skipping (index elimination). Terms that appear in more than
-     30% of pages are skipped when the query has rarer terms. If all terms
-     are common, only the 3 rarest are used. Their document frequency is read
-     from the lexicon, so a skipped term's posting list is never loaded.
-
-[F6] Faster scoring: the weight formula is computed inline, and the top
-     results are taken from a heap instead of sorting every candidate.
-
-[F7] Memory (developer requirement: memory use below the index size).
-     - Search: lexicon.json held all 1M terms in a dict (307 MB peak for a
-       152 MB index). Now a two-level lexicon is used: only every 128th term
-       is in memory and the rest is read from lexicon.txt on disk.
-     - Indexer: merging loaded every partial into one dict, and one 89 MB data
-       dump took 2 GB to parse. Now:
-         - the merge streams (heapq.merge)
-         - files over 5 MB (10 data dumps) are skipped
-         - pages are cut at 500,000 characters
-         - partials are flushed every 100,000 postings
-         - nltk (90 MB just to import) was replaced by snowballstemmer's
-           Porter stemmer
-     - Final peaks: indexer 115 MB, page_rank.py 104 MB, search 51-59 MB.
-       Index: index.jsonl 117 MB; with the lexicon, 132 MB.
-
-
-EXTRA CREDIT
-------------
-[F8] Duplicate removal (indexer.py, DuplicateDetector).
-     - Exact: MD5 of the page's visible text. Removed 4,640 pages, mostly the
-       same URL crawled twice.
-     - Near: 64-bit SimHash of the page's 3-word shingles. Pages within 2
-       bits of an already-indexed page are skipped. Removed 4,439 pages,
-       e.g. ngs.ics.uci.edu/blog/page/N vs /author/ramesh/page/N (the same
-       post list under two URLs).
-     - Tuning: our first version hashed term frequencies with a 3-bit
-       threshold. It wrongly merged different Informatics news articles,
-       because their shared site template dominated the term counts.
-       Shingles plus 2 bits fixed this: on sample domains, every pair within
-       2 bits shared 90%+ of its words.
-     - Result: 46,303 pages indexed instead of 55,382 (16% fewer), so
-       copies of a page no longer take up several of the top 5 slots.
-
-[F9] PageRank (page_rank.py). Power iteration (damping 0.85) over the
-     links between indexed pages, run once after indexing. search.py adds
-         0.05 * log-scaled PageRank (0 to 1)
-     to the cosine score. Weights 0.05/0.1/0.2 were compared on these
-     queries:
-     - 0.05 moved hub pages to #1 for "cristina lopes", "donald bren hall",
-       "statistics" and "hackathon".
-     - 0.1 and above let site-template pages (wiki preference pages, the ML
-       repository's About/Contact pages, linked from every page of their
-       site) crowd the results.
-
-Local GUI (gui.py): the same search() in a tkinter window. It was tested by
-running queries from the window (automated in test_extras.py).
+A. Important text: words in <title>, <h1>-<h3> and <b>/<strong> count extra
+   (weights 3/2/1), so a document's term weight is 1 + log10(tf + imp).
+B. Pivoted length normalization: scores are divided by
+   0.7 * average length + 0.3 * document length instead of the document's
+   own length, so very short pages stop winning. Slopes from 1.0 down to 0.3
+   were tried; 0.3 was best.
+C. AND first: if fewer than top-k pages contain every term, pages with some
+   of the terms are added, ranked by how many terms they match.
+D. Terms found in over 30% of pages are skipped when the query has rarer
+   terms; if all terms are that common, only the 3 rarest are used.
+E. Faster scoring: the weight formula is inlined, and the top k results are
+   taken from a heap instead of sorting every match.
+F. PageRank (extra credit): score += 0.05 * log-scaled PageRank. 0.05 was
+   chosen over 0.1 and 0.2, which let site-template pages crowd the results.
